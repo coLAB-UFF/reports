@@ -617,6 +617,39 @@ function refreshMeta(f, src) {
   document.querySelectorAll(`[data-k="meta.${f}"]`).forEach(el => { if (el !== src) el.textContent = v; });
   document.querySelectorAll(`[data-meta="${f}"]`).forEach(el => { if (el !== src) el.value = v; });
   if (f === 'site') document.querySelectorAll('.cv-site').forEach(a => { a.href = siteHref(); });
+  if (f === 'numero' || f === 'doi' || f === 'data') syncCite(f);
+}
+/* expediente: ao mudar número, DOI ou mês/ano da edição, atualiza o “Como citar” (e o DOI onde ele aparecer no expediente) */
+const MES_ABNT = { janeiro: 'jan.', fevereiro: 'fev.', 'março': 'mar.', marco: 'mar.', abril: 'abr.', maio: 'maio', junho: 'jun.', julho: 'jul.', agosto: 'ago.', setembro: 'set.', outubro: 'out.', novembro: 'nov.', dezembro: 'dez.' };
+const DOI_RE = /10\.\d{4,9}\/[^\s,;]+?(?=[.,;]?(?:\s|$))/g;
+function citeUpdate(t, f, cite) {
+  const m = state.meta;
+  if (f === 'doi') {
+    const d = String(m.doi || '').trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '');
+    if (/^10\.\d{4,9}\/\S+$/.test(d)) t = t.replace(DOI_RE, d);
+  }
+  if (!cite) return t;
+  if (f === 'numero') {
+    const n = String(m.numero || '').trim();
+    if (n) t = t.replace(/(\bn\.\s*)([^\s,;]+?)(?=[,;]|\s|$)/i, (_, a) => a + (/^\d+$/.test(n) ? String(+n) : n));
+  }
+  if (f === 'data') {
+    const dm = /([a-zà-ú]+)\D*(\d{4})/i.exec(String(m.data || '')), ab = dm && MES_ABNT[dm[1].toLowerCase()];
+    if (ab) t = t.replace(/\b(jan|fev|mar|abr|maio|jun|jul|ago|set|out|nov|dez)\.?\s+\d{4}\b/i, `${ab} ${dm[2]}`);
+  }
+  return t;
+}
+function syncCite(f) {
+  state.pages.forEach((p, i) => {
+    if (p.type !== 'expediente' || !Array.isArray(p.info)) return;
+    p.info.forEach((x, j) => {
+      const nt = citeUpdate(String(x.t ?? ''), f, /como citar/i.test(x.l || ''));
+      if (nt === x.t) return;
+      x.t = nt;
+      const el = doc.querySelector(`[data-k="pages.${i}.info.${j}.t"]`);
+      if (el && el !== document.activeElement) el.textContent = nt;
+    });
+  });
 }
 function refreshToc() { computeSecs(); document.querySelectorAll('[data-toc]').forEach(el => { el.innerHTML = tocHTML(); }); }
 
@@ -1070,44 +1103,79 @@ $('#mockup').addEventListener('click', async () => {
    segue a skill “Post de WhatsApp para relatórios do coLAB”: abertura com o título, contexto com o episódio e o corpus,
    3 ou 4 achados (“▪️ *Rótulo*: síntese”) tirados das seções do próprio relatório, e o link do DOI.
    Usa só o texto e os números que estão no documento; nada é inventado nem recalculado. */
-const sentences = s => String(s || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?…])\s+(?=[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ"“(0-9])/).filter(Boolean);
+/* divide em frases sem cortar em abreviações (“n. 4”, “p. 12”, “fig. 3”, iniciais) nem antes de números e parênteses */
+const ABBR = /(?:^|[\s(])(?:n|nº|n°|no|p|pp|fig|figs|tab|ex|cf|sr|sra|dr|dra|prof|profa|etc|vs|aprox|art|vol|ed|org|orgs|jan|fev|mar|abr|jun|jul|ago|set|out|nov|dez|[A-ZÁÉÍÓÚ])$/i;
+function sentences(s) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim(); if (!t) return [];
+  const out = []; let start = 0; const re = /[.!?…]+["”)]?\s+(?=["“]?[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]|\d{1,2}\)\s)/g; let m;
+  while ((m = re.exec(t))) {
+    const before = t.slice(start, m.index);
+    if (/[.]$/.test(m[0].trim()) && ABBR.test(before)) continue;
+    out.push(t.slice(start, m.index + m[0].length).trim()); start = m.index + m[0].length;
+  }
+  if (start < t.length) out.push(t.slice(start).trim());
+  return out.filter(Boolean);
+}
 const hasNum = s => /\d/.test(s);
 const noStars = s => String(s || '').replace(/\*/g, '').trim();
+const isLorem = s => /lorem ipsum|dolor sit amet/i.test(s || '');
+/* frase “inteira”: começa com maiúscula, não começa por item de lista (“4)”, “b)”), parênteses equilibrados, termina com pontuação */
+function cleanSentence(s) {
+  s = noStars(s);
+  if (s.length < 30 || isLorem(s)) return false;
+  if (!/^["“]?[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]/.test(s) || /^\(?\w{1,3}\)/.test(s)) return false;
+  if ((s.match(/\(/g) || []).length !== (s.match(/\)/g) || []).length) return false;
+  return /[.!?…]["”)]?$/.test(s);
+}
+/* até `max` frases inteiras, preferindo as que trazem números, na ordem do texto */
 function pickSentences(text, max = 2, limit = 320) {
-  const all = sentences(text); if (!all.length) return '';
-  /* prefere frases com números (percentuais, contagens), mantendo a ordem do texto */
-  const idx = all.map((s, j) => [s, j]);
-  const chosen = [...idx.filter(([s]) => hasNum(s)), ...idx.filter(([s]) => !hasNum(s))].slice(0, max).sort((a, b) => a[1] - b[1]).map(([s]) => s);
+  const all = sentences(text).map((s, j) => [s, j]).filter(([s]) => cleanSentence(s)); if (!all.length) return '';
+  const chosen = [...all.filter(([s]) => hasNum(s)), ...all.filter(([s]) => !hasNum(s))].slice(0, max).sort((a, b) => a[1] - b[1]).map(([s]) => s);
   let out = chosen[0];
   if (chosen[1] && (out + ' ' + chosen[1]).length <= limit) out += ' ' + chosen[1];
   return out;
 }
+const endDot = s => /[.!?…]["”)]?$/.test(s) ? s : s + '.';
 function postText() {
   computeSecs();
   const m = state.meta, capa = state.pages.find(p => p.type === 'capa'), ep = state.pages.find(p => p.type === 'episodio');
   const ex = state.pages.find(p => p.type === 'expediente');
   const title = noStars(capa?.title) || `${m.serie} nº ${m.numero}`;
   const out = [`📊 *${title}*, novo boletim de ${noStars(m.serie) || 'Análise de Conjuntura'} do coLAB/UFF`];
-  /* contexto: abertura do episódio (ou subtítulo da capa) + números do corpus */
-  let ctx = pickSentences(ep?.lede || capa?.subtitle || '', 2, 360);
-  const stats = (ep?.stats || []).filter(s => noStars(s.v)).map(s => `${noStars(s.v)} ${noStars(s.l)}`.trim());
-  if (stats.length) ctx = (ctx ? ctx.replace(/\s*$/, '') + ' ' : '') + `Corpus: ${stats.join('; ')}.`;
+  /* contexto: abertura do episódio (ou subtítulo da capa); os números do corpus vêm num parágrafo próprio, em destaque */
+  const ctx = pickSentences(ep?.lede, 2, 360) || pickSentences(capa?.subtitle, 2, 360) || (cleanSentence(endDot(noStars(capa?.subtitle))) ? endDot(noStars(capa.subtitle)) : '');
   if (ctx) out.push(noStars(ctx));
-  /* achados: uma seção por tópico, no máximo 4, preferindo as que trazem números */
+  const stats = (ep?.stats || []).filter(s => noStars(s.v)).map(s => `${noStars(s.v)} ${noStars(s.l)}`.trim());
+  if (stats.length) out.push(`Corpus: ${stats.join('; ')}.`);
+  /* achados: uma seção por tópico, no máximo 4. A síntese parte do título (subtítulo) da página;
+     se ele não traz números, junta uma frase inteira do texto que traga. Nunca usa trechos cortados. */
   const cand = state.pages.map((p, i) => ({ p, i })).filter(({ p, i }) => SEC[i] && p.type !== 'episodio').map(({ p, i }) => {
     const text = [p.lede, p.intro, p.syn, p.body].filter(Boolean).join(' ');
-    const syn = noStars(pickSentences(text));
+    const head = noStars(p.title || '').replace(/\s+/g, ' ');
+    const hasHead = head.length >= 12 && !isLorem(head);
+    let syn = '';
+    if (hasHead) {
+      syn = endDot(head);
+      if (!hasNum(head)) {
+        const extra = sentences(text).find(s => cleanSentence(s) && hasNum(s));
+        if (extra && (syn + ' ' + extra).length <= 320) syn += ' ' + noStars(extra);
+      }
+    } else syn = noStars(pickSentences(text));
     const label = noStars(tocCase(p.sec || TYPES[p.type]));
-    return { i, label, syn, score: (hasNum(syn) ? 2 : 0) + (/%/.test(syn) ? 1 : 0) + (p.type === 'compose' ? 1 : 0) };
+    return { i, label, syn, score: (hasHead ? 2 : 0) + (hasNum(syn) ? 2 : 0) + (/%/.test(syn) ? 1 : 0) + (p.type === 'compose' ? 1 : 0) };
   }).filter(c => c.syn && c.label);
   const seen = new Set();
   const top = cand.filter(c => !seen.has(c.label.toLowerCase()) && seen.add(c.label.toLowerCase()))
     .map((c, j) => ({ ...c, j })).sort((a, b) => b.score - a.score || a.j - b.j).slice(0, 4).sort((a, b) => a.i - b.i);
   /* depois dos dois-pontos, artigos e palavras comuns em minúscula (“*Uso de IA*: imagens…”); nomes próprios e siglas ficam como estão */
-  const LOW = /^(O|A|Os|As|Um|Uma|Uns|Umas|Este|Esta|Estes|Estas|Esse|Essa|Esses|Essas|Cerca|Mais|Menos|Entre|Em|No|Na|Nos|Nas|De|Do|Da|Dos|Das|Para|Com|Sem|Quase|Apenas|Todos|Todas|Metade|Seis|Cinco|Quatro|Três|Dois|Duas|Imagens|Memes|Postagens|Publicações)\b/;
-  const lowFirst = t => t.replace(LOW, w => w.toLocaleLowerCase('pt-BR'));
-  if (top.length) out.push('Principais achados:', top.map(c => `▪️ *${c.label}*: ${lowFirst(c.syn)}`).join('\n'));
-  if (noStars(m.doi)) out.push(`🔗 Leia o relatório completo: doi.org/${noStars(m.doi)}`);
+  const LOW = /^(O|A|Os|As|Um|Uma|Uns|Umas|Este|Esta|Estes|Estas|Esse|Essa|Esses|Essas|Cerca|Mais|Menos|Entre|Em|No|Na|Nos|Nas|De|Do|Da|Dos|Das|Para|Com|Sem|Quase|Apenas|Todos|Todas|Metade|Seis|Cinco|Quatro|Três|Dois|Duas|Imagens|Memes|Postagens|Publicações)(?=\s)/;
+  /* palavra comum = aparece em minúscula em algum texto do relatório (assim “Lula”, “PL”, “TikTok” ficam como estão) */
+  const common = new Set((JSON.stringify(state.pages).match(/(?<![\p{L}])[\p{Ll}][\p{L}-]*/gu) || []));
+  const lowFirst = t => t.replace(LOW, w => w.toLocaleLowerCase('pt-BR'))
+    .replace(/^([\p{Lu}][\p{Ll}-]+)(?=[\s,])/u, w => common.has(w.toLocaleLowerCase('pt-BR')) ? w.toLocaleLowerCase('pt-BR') : w);
+  if (top.length) out.push('Alguns achados:', top.map(c => `▪️ *${c.label}*: ${lowFirst(c.syn)}`).join('\n'));
+  const doi = noStars(m.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, '');
+  if (doi) out.push(`🔗 Leia o relatório completo: http://doi.org/${doi}`);
   /* verificação: “Como citar” do expediente coerente com a capa; textos de exemplo ainda presentes */
   const warn = [];
   const cite = ex?.info?.find(x => /como citar/i.test(x.l))?.t || '';
