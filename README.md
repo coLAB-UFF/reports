@@ -14,7 +14,7 @@ Editor de relatórios de análise de conjuntura do [coLAB/UFF](https://colab.mem
 - Numera automaticamente seções, figuras, tabelas e páginas, e monta o sumário.
 - Avisa quando o conteúdo de uma página excede o espaço A4.
 - Salva automaticamente no navegador (IndexedDB). O documento não sai do computador do usuário.
-- No expediente, o “Como citar” acompanha o número, o DOI e o mês/ano da edição: ao mudar esses campos, o texto da citação (e o DOI do expediente) é atualizado automaticamente.
+- No expediente, o “Como citar” acompanha o título da capa, o nome da série, o número, o DOI e o mês/ano da edição: ao mudar qualquer um deles, a citação (e o DOI do expediente) é atualizada na hora. A citação continua editável à mão. A série padrão é “Análise de Conjuntura Memética”, e na citação aparece como “Análise de Conjuntura Memética coLAB”.
 - Pede senha de acesso. No primeiro acesso em cada navegador, o usuário cria a senha; o documento é salvo criptografado com ela (AES-GCM, chave derivada por PBKDF2). A senha pode ser alterada em Configurações (ícone de engrenagem), onde também há a opção de sair e bloquear. Sem a senha, o documento salvo não pode ser recuperado: “Esqueci a senha” apaga o documento deste navegador e permite criar outra.
 - Exporta:
   - **Exportar PDF Texto** (pela impressão do navegador) — vetorial, texto selecionável. Na janela de impressão: “Salvar como PDF”, papel A4, margens “Nenhuma”, “Gráficos de plano de fundo” ativado.
