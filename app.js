@@ -625,7 +625,7 @@ const DOI_RE = /10\.\d{4,9}\/[^\s,;]+?(?=[.,;]?(?:\s|$))/g;
 function citeUpdate(t, f, cite) {
   const m = state.meta;
   if (f === 'doi') {
-    const d = String(m.doi || '').trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '');
+    const d = cleanDoi(m.doi);
     if (/^10\.\d{4,9}\/\S+$/.test(d)) t = t.replace(DOI_RE, d);
   }
   if (!cite) return t;
@@ -898,6 +898,8 @@ window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
 document.querySelectorAll('[data-meta]').forEach(el => el.addEventListener('input', () => {
   state.meta[el.dataset.meta] = el.value; refreshMeta(el.dataset.meta, el); save(); scheduleOverflow();
 }));
+/* DOI colado de PDF ou site: tira espaços, caracteres invisíveis e “doi.org/” ao sair do campo */
+$('#m-doi').addEventListener('change', e => { const d = cleanDoi(e.target.value); if (d !== state.meta.doi) { state.meta.doi = d; refreshMeta('doi', null); save(); } });
 $('#m-capaImagem').addEventListener('change', e => { state.meta.capaImagem = e.target.checked; commit(); });
 $('#m-showIsbn').addEventListener('change', e => { state.meta.showIsbn = e.target.checked; commit(); });
 $('#swatches').addEventListener('click', e => {
@@ -1107,7 +1109,7 @@ $('#mockup').addEventListener('click', async () => {
 const ABBR = /(?:^|[\s(])(?:n|nº|n°|no|p|pp|fig|figs|tab|ex|cf|sr|sra|dr|dra|prof|profa|etc|vs|aprox|art|vol|ed|org|orgs|jan|fev|mar|abr|jun|jul|ago|set|out|nov|dez|[A-ZÁÉÍÓÚ])$/i;
 function sentences(s) {
   const t = String(s || '').replace(/\s+/g, ' ').trim(); if (!t) return [];
-  const out = []; let start = 0; const re = /[.!?…]+["”)]?\s+(?=["“]?[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]|\d{1,2}\)\s)/g; let m;
+  const out = []; let start = 0; const re = /[.!?…]+["”)]?\s+(?=["“]?[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]|\d{1,2}\)[\s,;:])/g; let m;
   while ((m = re.exec(t))) {
     const before = t.slice(start, m.index);
     if (/[.]$/.test(m[0].trim()) && ABBR.test(before)) continue;
@@ -1118,6 +1120,8 @@ function sentences(s) {
 }
 const hasNum = s => /\d/.test(s);
 const noStars = s => String(s || '').replace(/\*/g, '').trim();
+const cleanTxt = s => String(s ?? '').replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, '').replace(/[\s\u00a0]+/g, ' ').trim();
+const cleanDoi = s => cleanTxt(s).replace(/^doi:?\s*/i, '').replace(/^(https?:\/\/)?(dx\.)?doi\.org\//i, '').replace(/[.,;]+$/, '');
 const isLorem = s => /lorem ipsum|dolor sit amet/i.test(s || '');
 /* frase “inteira”: começa com maiúscula, não começa por item de lista (“4)”, “b)”), parênteses equilibrados, termina com pontuação */
 function cleanSentence(s) {
@@ -1127,13 +1131,18 @@ function cleanSentence(s) {
   if ((s.match(/\(/g) || []).length !== (s.match(/\)/g) || []).length) return false;
   return /[.!?…]["”)]?$/.test(s);
 }
-/* até `max` frases inteiras, preferindo as que trazem números, na ordem do texto */
-function pickSentences(text, max = 2, limit = 320) {
-  const all = sentences(text).map((s, j) => [s, j]).filter(([s]) => cleanSentence(s)); if (!all.length) return '';
-  const chosen = [...all.filter(([s]) => hasNum(s)), ...all.filter(([s]) => !hasNum(s))].slice(0, max).sort((a, b) => a[1] - b[1]).map(([s]) => s);
-  let out = chosen[0];
-  if (chosen[1] && (out + ' ' + chosen[1]).length <= limit) out += ' ' + chosen[1];
-  return out;
+/* até duas frases inteiras e seguidas: a primeira que traz números, com a frase anterior como contexto (ou a seguinte);
+   sem números, as duas primeiras. Mantém a ordem do texto. */
+function pickSentences(text, max = 2, limit = 420) {
+  const all = sentences(text), ok = all.map(cleanSentence);
+  const k = all.findIndex((x, j) => ok[j] && hasNum(x));
+  let pick;
+  if (k < 0) pick = all.filter((_, j) => ok[j]).slice(0, max);
+  else if (max > 1 && k > 0 && ok[k - 1]) pick = [all[k - 1], all[k]];
+  else pick = max > 1 && ok[k + 1] ? [all[k], all[k + 1]] : [all[k]];
+  if (!pick.length) return '';
+  const two = pick.join(' ');
+  return two.length <= limit ? two : (k >= 0 ? all[k] : pick[0]);
 }
 const endDot = s => /[.!?…]["”)]?$/.test(s) ? s : s + '.';
 function postText() {
@@ -1147,48 +1156,42 @@ function postText() {
   if (ctx) out.push(noStars(ctx));
   const stats = (ep?.stats || []).filter(s => noStars(s.v)).map(s => `${noStars(s.v)} ${noStars(s.l)}`.trim());
   if (stats.length) out.push(`Corpus: ${stats.join('; ')}.`);
-  /* achados: uma seção por tópico, no máximo 4. A síntese parte do título (subtítulo) da página;
-     se ele não traz números, junta uma frase inteira do texto que traga. Nunca usa trechos cortados. */
+  /* achados: uma página por tópico, no máximo 4. Em negrito, o título da página (“O que os memes… falam da disputa?”);
+     sem título, a retranca da seção. Depois dos dois-pontos, frases inteiras do texto da página, como estão escritas. */
   const cand = state.pages.map((p, i) => ({ p, i })).filter(({ p, i }) => SEC[i] && p.type !== 'episodio').map(({ p, i }) => {
     const text = [p.lede, p.intro, p.syn, p.body].filter(Boolean).join(' ');
-    const head = noStars(p.title || '').replace(/\s+/g, ' ');
-    const hasHead = head.length >= 12 && !isLorem(head);
-    let syn = '';
-    if (hasHead) {
-      syn = endDot(head);
-      if (!hasNum(head)) {
-        const extra = sentences(text).find(s => cleanSentence(s) && hasNum(s));
-        if (extra && (syn + ' ' + extra).length <= 320) syn += ' ' + noStars(extra);
-      }
-    } else syn = noStars(pickSentences(text));
-    const label = noStars(tocCase(p.sec || TYPES[p.type]));
-    return { i, label, syn, score: (hasHead ? 2 : 0) + (hasNum(syn) ? 2 : 0) + (/%/.test(syn) ? 1 : 0) + (p.type === 'compose' ? 1 : 0) };
-  }).filter(c => c.syn && c.label);
+    const head = noStars(p.title || '').replace(/\s+/g, ' ').replace(/[.:;]+$/, '').trim();
+    const hasHead = head.length >= 8 && !isLorem(head);
+    const syn = noStars(pickSentences(text));
+    const label = hasHead ? head : noStars(tocCase(p.sec || TYPES[p.type]));
+    return { i, label, syn, score: (syn ? 3 : 0) + (hasHead ? 2 : 0) + (hasNum(syn) ? 2 : 0) + (/%/.test(syn) ? 1 : 0) };
+  }).filter(c => c.label && (c.syn || c.score >= 2));
   const seen = new Set();
   const top = cand.filter(c => !seen.has(c.label.toLowerCase()) && seen.add(c.label.toLowerCase()))
     .map((c, j) => ({ ...c, j })).sort((a, b) => b.score - a.score || a.j - b.j).slice(0, 4).sort((a, b) => a.i - b.i);
-  /* depois dos dois-pontos, artigos e palavras comuns em minúscula (“*Uso de IA*: imagens…”); nomes próprios e siglas ficam como estão */
-  const LOW = /^(O|A|Os|As|Um|Uma|Uns|Umas|Este|Esta|Estes|Estas|Esse|Essa|Esses|Essas|Cerca|Mais|Menos|Entre|Em|No|Na|Nos|Nas|De|Do|Da|Dos|Das|Para|Com|Sem|Quase|Apenas|Todos|Todas|Metade|Seis|Cinco|Quatro|Três|Dois|Duas|Imagens|Memes|Postagens|Publicações)(?=\s)/;
-  /* palavra comum = aparece em minúscula em algum texto do relatório (assim “Lula”, “PL”, “TikTok” ficam como estão) */
-  const common = new Set((JSON.stringify(state.pages).match(/(?<![\p{L}])[\p{Ll}][\p{L}-]*/gu) || []));
-  const lowFirst = t => t.replace(LOW, w => w.toLocaleLowerCase('pt-BR'))
-    .replace(/^([\p{Lu}][\p{Ll}-]+)(?=[\s,])/u, w => common.has(w.toLocaleLowerCase('pt-BR')) ? w.toLocaleLowerCase('pt-BR') : w);
-  if (top.length) out.push('Alguns achados:', top.map(c => `▪️ *${c.label}*: ${lowFirst(c.syn)}`).join('\n'));
-  const doi = noStars(m.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, '');
+  if (top.length) out.push('Alguns achados:', top.map(c => c.syn ? `▪️ *${c.label}*: ${c.syn}` : `▪️ *${c.label}*`).join('\n'));
+  const doi = cleanDoi(m.doi);
   if (doi) out.push(`🔗 Leia o relatório completo: http://doi.org/${doi}`);
-  /* verificação: “Como citar” do expediente coerente com a capa; textos de exemplo ainda presentes */
+  /* verificação: “Como citar” e DOI do expediente coerentes com a capa; textos de exemplo ainda presentes.
+     Compara o DOI em si (sem espaços, caracteres invisíveis nem “doi.org/”), e diz exatamente o que difere. */
   const warn = [];
-  const cite = ex?.info?.find(x => /como citar/i.test(x.l))?.t || '';
-  const doiInfo = ex?.info?.find(x => /^doi$/i.test(String(x.l).trim()))?.t || '';
+  const cite = cleanTxt(ex?.info?.find(x => /como citar/i.test(x.l))?.t || '');
+  const doiInfo = cleanTxt(ex?.info?.find(x => /^doi$/i.test(cleanTxt(x.l)))?.t || '');
+  const doisIn = t => (t.match(DOI_RE) || []).map(d => cleanDoi(d).toLowerCase());
   if (cite) {
-    const norm = s => String(s).toLowerCase().replace(/\s+/g, ' ');
     const probs = [];
-    if (m.doi && !norm(cite).includes(norm(m.doi))) probs.push('o DOI');
-    if (capa?.title && !norm(cite).includes(norm(noStars(capa.title)))) probs.push('o título');
-    const n = /n\.\s*0*(\d+)/i.exec(cite); if (n && +n[1] !== +m.numero) probs.push('o número');
-    if (probs.length) warn.push(`O “Como citar” do expediente não confere com a capa (${probs.join(', ')}); talvez tenha ficado de um número anterior.`);
+    const cd = doisIn(cite);
+    if (doi && cd.length && !cd.includes(doi.toLowerCase())) probs.push(`DOI ${cd[0]} (na capa: ${doi})`);
+    const ct = cleanTxt(noStars(capa?.title)).toLowerCase();
+    if (ct && !cite.toLowerCase().includes(ct)) probs.push(isLorem(cite) ? 'título ainda é o texto de exemplo (Lorem ipsum)' : `título diferente de “${cleanTxt(noStars(capa.title))}”`);
+    const n = /\bn\.\s*0*(\d+)/i.exec(cite); if (n && /^\d+$/.test(String(m.numero).trim()) && +n[1] !== +m.numero) probs.push(`n. ${n[1]} (na capa: nº ${String(m.numero).trim()})`);
+    const dm = /\b(jan|fev|mar|abr|maio|jun|jul|ago|set|out|nov|dez)\.?\s+(\d{4})\b/i.exec(cite), md = /([a-zà-ú]+)\D*(\d{4})/i.exec(String(m.data || ''));
+    const ab = md && MES_ABNT[md[1].toLowerCase()];
+    if (dm && ab && `${dm[1].toLowerCase()} ${dm[2]}` !== `${ab.replace('.', '')} ${md[2]}`) probs.push(`data ${dm[0]} (na capa: ${cleanTxt(m.data)})`);
+    if (probs.length) warn.push(`O “Como citar” do expediente não confere com a capa: ${probs.join('; ')}. Corrija no expediente; número, DOI e data passam a ser atualizados sozinhos quando você os altera no painel.`);
   }
-  if (doiInfo && m.doi && !doiInfo.includes(m.doi)) warn.push('O DOI do expediente é diferente do DOI da capa.');
+  const di = doisIn(doiInfo);
+  if (doi && di.length && !di.includes(doi.toLowerCase())) warn.push(`O DOI do expediente (${di[0]}) é diferente do DOI da capa (${doi}).`);
   if (/lorem ipsum/i.test(out.join(' '))) warn.push('O texto ainda contém trechos de exemplo (Lorem ipsum); preencha as páginas do relatório antes de divulgar.');
   if (top.length < 3) warn.push('O relatório tem menos de três seções com texto; o post ficou com menos achados que o recomendado (3 ou 4).');
   return { text: out.join('\n\n'), warn, n: top.length };
