@@ -197,13 +197,13 @@ const NEW = {
     credits: [['Coordenação', 'Nome Sobrenome'], ['Pesquisa e redação', 'Nome Sobrenome\nNome Sobrenome\nNome Sobrenome'],
       ['Coleta e análise de dados', 'Nome Sobrenome\nNome Sobrenome'], ['Visualizações', 'Nome Sobrenome'],
       ['Projeto gráfico e diagramação', 'Nome Sobrenome'], ['Revisão', 'Nome Sobrenome']].map(([r, n]) => ({ r, n })),
-    info: [['Como citar', 'SOBRENOME, Nome; SOBRENOME, Nome. Lorem ipsum dolor sit amet. Análise de Conjuntura coLAB, Niterói, n. 7, set. 2026. DOI: 10.0000/colab.conj.2026.07.'],
+    info: [['Como citar', 'SOBRENOME, Nome; SOBRENOME, Nome. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Análise de Conjuntura Memética coLAB, Niterói, n. 7, set. 2026. DOI: 10.0000/colab.conj.2026.07.'],
       ['DOI', 'doi.org/10.0000/colab.conj.2026.07'],
       ['Links', 'colab.meme\nDados e código: repositorio.org/colab/conj-07\nMaterial suplementar: colab.meme/conjuntura/07'],
       ['Contato', 'contato@colab.meme'],
       ['Licença', 'Creative Commons Atribuição 4.0 Internacional (CC BY 4.0). Imagens de terceiros reproduzidas para fins de análise.'],
       ['Apoio', 'Agência de fomento · Programa · Processo nº 000000']].map(([l, t]) => ({ l, t })),
-    about: 'A Análise de Conjuntura é uma publicação do coLAB sobre episódios de controvérsia pública em ambientes digitais: democracia digital, humor, desinformação, extremismo online e discurso de ódio.' })
+    about: 'A Análise de Conjuntura Memética é uma publicação do coLAB sobre episódios de controvérsia pública em ambientes digitais: democracia digital, humor, desinformação, extremismo online e discurso de ódio.' })
 };
 
 const ITEM = {
@@ -221,7 +221,7 @@ const ITEM = {
 
 const defaultDoc = () => ({
   v: 1,
-  meta: { serie: 'Análise de Conjuntura', numero: '07', data: 'Setembro 2026', doi: '10.0000/colab.conj.2026.07', isbn: '000-00-00000-00-0', showIsbn: true,
+  meta: { serie: 'Análise de Conjuntura Memética', numero: '07', data: 'Setembro 2026', doi: '10.0000/colab.conj.2026.07', isbn: '000-00-00000-00-0', showIsbn: true,
     site: 'colab.meme', inst: 'Universidade Federal Fluminense', cor: '#d6006c', capaImagem: false },
   pages: ['capa', 'episodio', 'figura', 'mapa', 'clusters', 'compose', 'expediente'].map(t => NEW[t]())
 });
@@ -561,7 +561,7 @@ function computeSecs() { let n = 0; SEC = state.pages.map(p => (p.type === 'capa
 function pageLabel(p) { return p.type === 'capa' ? 'Capa' : p.type === 'expediente' ? (p.title || 'Expediente') : (p.sec || TYPES[p.type]); }
 
 function render() {
-  computeSecs(); figN = 0; tabN = 0;
+  computeSecs(); figN = 0; tabN = 0; metaPrev = { ...state.meta };
   const c = edColors();
   doc.style.setProperty('--ed', c.ed); doc.style.setProperty('--ed-ink', c.ink); doc.style.setProperty('--ed-deep', c.deep);
   doc.innerHTML = state.pages.map((p, i) => `<section class="page pg-${p.type}" data-i="${i}" data-screen-label="${pad(i + 1)} ${E(pageLabel(p))}">${R[p.type](p, i, 'pages.' + i)}</section>`).join('');
@@ -618,6 +618,45 @@ function refreshMeta(f, src) {
   document.querySelectorAll(`[data-meta="${f}"]`).forEach(el => { if (el !== src) el.value = v; });
   if (f === 'site') document.querySelectorAll('.cv-site').forEach(a => { a.href = siteHref(); });
   if (f === 'numero' || f === 'doi' || f === 'data') syncCite(f);
+  if (f === 'serie') { syncCiteText('serie', metaPrev.serie, state.meta.serie); if (cleanTxt(state.meta.serie)) metaPrev.serie = state.meta.serie; }
+}
+/* título da capa e nome da série no “Como citar”: troca o valor anterior pelo novo assim que ele muda.
+   Se o valor anterior não estiver na citação (documento antigo, texto de exemplo), localiza o trecho pela estrutura
+   “AUTORES. Título. Série coLAB, Cidade…”. A citação continua editável à mão. */
+let metaPrev = {};
+const SERIE_RE = /(An[aá]lise de Conjuntura[^.,]*?)(?=\s+coLAB\b)/i;
+function citeReplace(t, kind, old, nv) {
+  old = cleanTxt(old); nv = cleanTxt(nv);
+  if (!nv || old === nv) return t;
+  /* posição da série na citação: “<série> coLAB” (valor atual ou anterior) ou qualquer “Análise de Conjuntura… coLAB” */
+  let sIdx = -1, sLen = 0;
+  for (const cand of [kind === 'serie' ? old : cleanTxt(state.meta.serie)]) {
+    if (cand && t.includes(cand + ' coLAB')) { sIdx = t.indexOf(cand + ' coLAB'); sLen = cand.length; }
+  }
+  if (sIdx < 0) { const ms = SERIE_RE.exec(t); if (ms) { sIdx = ms.index; sLen = ms[1].length; } }
+  if (kind === 'serie') return sIdx < 0 ? t : t.slice(0, sIdx) + nv + t.slice(sIdx + sLen);
+  /* título: o trecho entre o fim dos autores (“Nome. ”) e a série, mantendo um único sinal de pontuação antes da série */
+  const splice = (head, tail) => /[.?!…]$/.test(nv) ? head + nv + tail.replace(/^\./, '') : head + nv + (/^[.?!…]/.test(tail) ? tail : '.' + tail);
+  if (sIdx >= 0) {
+    const before = t.slice(0, sIdx).replace(/[.\s]+$/, '');
+    const cut = before.lastIndexOf('. ');
+    if (cut >= 0) return splice(before.slice(0, cut + 2), t.slice(before.length));
+  }
+  if (old.length >= 8 && t.includes(old)) { const at = t.indexOf(old); return splice(t.slice(0, at), t.slice(at + old.length)); }
+  return t;
+}
+function syncCiteText(kind, old, nv) {
+  state.pages.forEach((p, i) => {
+    if (p.type !== 'expediente' || !Array.isArray(p.info)) return;
+    p.info.forEach((x, j) => {
+      if (!/como citar/i.test(x.l || '')) return;
+      const nt = citeReplace(String(x.t ?? ''), kind, old, nv);
+      if (nt === x.t) return;
+      x.t = nt;
+      const el = doc.querySelector(`[data-k="pages.${i}.info.${j}.t"]`);
+      if (el && el !== document.activeElement) el.textContent = nt;
+    });
+  });
 }
 /* expediente: ao mudar número, DOI ou mês/ano da edição, atualiza o “Como citar” (e o DOI onde ele aparecer no expediente) */
 const MES_ABNT = { janeiro: 'jan.', fevereiro: 'fev.', 'março': 'mar.', marco: 'mar.', abril: 'abr.', maio: 'maio', junho: 'jun.', julho: 'jul.', agosto: 'ago.', setembro: 'set.', outubro: 'out.', novembro: 'nov.', dezembro: 'dez.' };
@@ -832,8 +871,10 @@ doc.addEventListener('input', e => {
   if (el.hasAttribute('data-single')) v = v.replace(/\n/g, ' ');
   if (v === '' && el.innerHTML !== '') el.innerHTML = '';
   const k = el.dataset.k;
+  const old = get(k);
   set(k, v);
   if (k.startsWith('meta.')) refreshMeta(k.slice(5), el);
+  if (/^pages\.\d+\.title$/.test(k) && get(k.replace(/\.title$/, '.type')) === 'capa') syncCiteText('title', old, v);
   if (k.endsWith('.sec') || /^pages\.\d+\.title$/.test(k) && get(k.replace(/\.title$/, '.type')) === 'expediente') { refreshToc(); renderPageList(); }
   save(); if (el.closest('.fitmain')) { clearTimeout(ovT); ovT = setTimeout(checkOverflow, 250); } else scheduleOverflow();
 });
@@ -1150,7 +1191,7 @@ function postText() {
   const m = state.meta, capa = state.pages.find(p => p.type === 'capa'), ep = state.pages.find(p => p.type === 'episodio');
   const ex = state.pages.find(p => p.type === 'expediente');
   const title = noStars(capa?.title) || `${m.serie} nº ${m.numero}`;
-  const out = [`📊 *${title}*, novo boletim de ${noStars(m.serie) || 'Análise de Conjuntura'} do coLAB/UFF`];
+  const out = [`📊 *${title}*, novo boletim de ${noStars(m.serie) || 'Análise de Conjuntura Memética'} do coLAB/UFF`];
   /* contexto: abertura do episódio (ou subtítulo da capa); os números do corpus vêm num parágrafo próprio, em destaque */
   const ctx = pickSentences(ep?.lede, 2, 360) || pickSentences(capa?.subtitle, 2, 360) || (cleanSentence(endDot(noStars(capa?.subtitle))) ? endDot(noStars(capa.subtitle)) : '');
   if (ctx) out.push(noStars(ctx));
