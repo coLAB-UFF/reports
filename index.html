@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap">
 <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/duotone/style.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
-<link rel="stylesheet" href="app.css?v=2026-11-28.3">
+<link rel="stylesheet" href="app.css?v=2026-12-02.1">
 </head>
 <body class="locked">
 <div class="gate" id="gate" hidden>
@@ -117,6 +117,24 @@
       <button class="btn btn-secondary btn-block" id="postCopy"><i class="ph-duotone ph-copy"></i>Copiar texto</button>
       <p class="hint post-warn" id="postWarn" hidden></p>
     </details>
+    <div class="exp-opt">
+      <button class="btn btn-secondary btn-block" id="absGen"><i class="ph-duotone ph-article"></i>Gerar Resumo/Abstract</button>
+      <p class="hint">Resumo no modelo IMRAD (introdução, métodos, resultados e discussão), montado com frases inteiras do próprio relatório. Revise antes de usar.</p>
+    </div>
+    <details class="post" id="absBox" hidden>
+      <summary>Resumo</summary>
+      <div class="abs-opts">
+        <label class="abs-max">Até <input class="input" type="number" id="absMax" min="80" max="600" step="10" value="250" aria-label="Número máximo de palavras"> palavras</label>
+        <label class="check"><input type="checkbox" id="absLabels"><span>Com rótulos (Introdução, Métodos…)</span></label>
+      </div>
+      <textarea class="input post-txt" id="absText" rows="14" spellcheck="true" aria-label="Resumo"></textarea>
+      <p class="hint" id="absCount"></p>
+      <div class="abs-btns">
+        <button class="btn btn-ghost" id="absRegen"><i class="ph-duotone ph-arrows-clockwise"></i>Gerar novamente</button>
+        <button class="btn btn-secondary" id="absCopy"><i class="ph-duotone ph-copy"></i>Copiar resumo</button>
+      </div>
+      <p class="hint post-warn" id="absWarn" hidden></p>
+    </details>
   </section>
 
   <section class="sec">
@@ -133,6 +151,6 @@
 
 <main class="stage" id="stage"><div id="doc"></div></main>
 <input type="file" id="file" accept="image/*" hidden>
-<script src="app.js?v=2026-11-28.3"></script>
+<script src="app.js?v=2026-12-02.1"></script>
 </body>
 </html>
