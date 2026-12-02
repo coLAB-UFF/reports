@@ -1254,6 +1254,119 @@ $('#postCopy').addEventListener('click', async () => {
   const b = $('#postCopy'), html = b.innerHTML; b.innerHTML = '<i class="ph-duotone ph-check"></i>Copiado'; setTimeout(() => { b.innerHTML = html; }, 1800);
 });
 
+/* ——— resumo / abstract (modelo IMRAD) ———
+   Resumo extrativo: só usa frases inteiras do próprio relatório, sem reescrever nem inventar. As frases são separadas em
+   Introdução (contexto do episódio), Métodos (coleta, corpus, técnicas), Resultados (achados com números, um por seção)
+   e Discussão (síntese, interpretações), e entram nessa ordem até o limite de palavras, sem cortar frase nenhuma.
+   Frases que dependem da anterior (“Isso…”, “Além disso…”) só entram junto com ela; remissões a figuras e tabelas saem. */
+const wordCount = s => (String(s || '').match(/[\p{L}\p{N}][\p{L}\p{N}'’.,%/-]*/gu) || []).length;
+const ANAPH = /^(Isso|Isto|Esse|Essa|Esses|Essas|Este|Esta|Estes|Estas|Ele|Ela|Eles|Elas|Além disso|Ademais|Por outro lado|No entanto|Entretanto|Contudo|Todavia|Já|Também|Por isso|Assim|Dessa forma|Desse modo|Nesse|Nessa|Neste|Nesta|Daí|Aqui|Ainda|Mesmo assim|Em seguida|Depois|Por fim|Por sua vez)\b/;
+const RE_METH = /\b(colet[ao]|coletad|amostr|corpus|raspag|API\b|embedding|UMAP|t-SNE|clusteriza|agrupamento hier|algoritm|modelo (de|CLIP|visual)|classifica[çd]|codifica|metodolog|procediment|análise de (conteúdo|sentimentos|redes|imagens)|detecção de|foram (analisad|examinad|coletad|identificad|selecionad|classificad))/i;
+const RE_DISC = /\b(sugere|sugerem|indica|indicam|evidencia|evidenciam|aponta|apontam|revela|revelam|reforça|reforçam|conclu|em síntese|em suma|de modo geral|portanto|parece|parecem)\b/i;
+const absClean = s => cleanTxt(noStars(s))
+  .replace(/\s*\((?:fig|figs|figura|figuras|tab|tabela|tabelas|ver|cf|gráfico|quadro)\.?\s[^)]*\)/gi, '')
+  .replace(/\s+([,.;:])/g, '$1');
+const refStart = s => /^(A|Na|Nas|O|No|Nos)?\s*(Fig\.|Figura|Tabela|Gráfico|Quadro)\s*\d/i.test(s);
+/* unidades de texto: frase inteira, ou frase anafórica junto com a anterior */
+function absUnits(text) {
+  const all = sentences(text).map(absClean), ok = all.map(x => cleanSentence(x) && !refStart(x));
+  /* uma frase que depende da anterior é anexada ao mesmo bloco; sem a anterior (inválida), é descartada */
+  const units = []; let last = -2;
+  all.forEach((x, j) => {
+    if (!ok[j]) return;
+    if (ANAPH.test(x)) { if (last === j - 1 && units.length) { units[units.length - 1].t += ' ' + x; last = j; } return; }
+    units.push({ t: x, pos: j }); last = j;
+  });
+  return units;
+}
+function abstractText(limit = 250, labels = false) {
+  computeSecs();
+  const m = state.meta, P = state.pages;
+  const capa = P.find(p => p.type === 'capa'), ep = P.find(p => p.type === 'episodio'), ex = P.find(p => p.type === 'expediente');
+  const used = new Set(), key = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const pool = { I: [], M: [], R: [], D: [] };
+  const add = (b, t, pri, order) => { if (t && !isLorem(t)) pool[b].push({ t, pri, order }); };
+  /* introdução: subtítulo da capa e abertura do episódio */
+  const sub = absClean(endDot(cleanTxt(capa?.subtitle || '')));
+  if (cleanSentence(sub)) add('I', sub, 0, 0);
+  absUnits(ep?.lede).forEach((u, j) => add(RE_METH.test(u.t) && !j ? 'M' : 'I', u.t, 1 + j, 1 + j));
+  absUnits(ep?.body).forEach((u, j) => add(RE_DISC.test(u.t) ? 'D' : 'I', u.t, 5 + j, 10 + j));
+  /* métodos: corpus (bloco do episódio), notas metodológicas e frases que descrevem procedimentos */
+  const stats = (ep?.stats || []).filter(s => cleanTxt(s.v) && !isLorem(s.l)).map(s => `${cleanTxt(noStars(s.v))} ${cleanTxt(noStars(s.l))}`.trim());
+  if (stats.length) add('M', `O corpus analisado reúne ${stats.join('; ')}.`, 0, 0);
+  [ex?.meth, ...P.filter(p => p.type === 'compose').map(p => p.meth)].forEach((t, k) => absUnits(t).forEach((u, j) => add('M', u.t, 1 + k + j, 1 + j)));
+  /* resultados e discussão: cada página de seção, na ordem do relatório */
+  P.forEach((p, i) => {
+    if (!SEC[i] || p.type === 'episodio') return;
+    const discSec = /discuss|conclus|considera|síntese|sintese/i.test(p.sec || '') || p.type === 'texto' && i >= P.length - 3;
+    const units = absUnits([p.lede, p.intro, p.body].filter(Boolean).join(' '));
+    let firstRes = true;
+    units.forEach((u, j) => {
+      /* procedimento descrito na própria seção (sem percentuais de resultado): vai para métodos */
+      if (RE_METH.test(u.t) && /\b(colet|amostr|metodolog|procediment|foram (analisad|examinad|coletad|selecionad|classificad))/i.test(u.t) && !/%/.test(u.t)) { add('M', u.t, 20 + j, 100 * i + j); return; }
+      if (discSec || (RE_DISC.test(u.t) && !hasNum(u.t))) { add('D', u.t, (discSec ? 5 : 30) + j, 100 * i + j); return; }
+      if (hasNum(u.t) || firstRes) { add('R', u.t, (hasNum(u.t) ? 0 : 50) + (firstRes ? 0 : 10) + j, 100 * i + j); firstRes = false; }
+    });
+    if (p.type === 'compose') absUnits(p.syn).forEach((u, j) => add('D', u.t, j, 100 * i + j));
+  });
+  /* escolha: cotas por parte (20% / 20% / 40% / 20%), frases inteiras, sem repetir; o que sobrar vai para resultados e discussão */
+  const quota = { I: 0.2, M: 0.2, R: 0.4, D: 0.2 }, pick = { I: [], M: [], R: [], D: [] };
+  const lab = { I: 'Introdução: ', M: 'Métodos: ', R: 'Resultados: ', D: 'Discussão: ' };
+  let total = 0;
+  const cost = (b, t) => wordCount(t) + (labels && !pick[b].length ? wordCount(lab[b]) : 0);
+  const tryAdd = (b, c, cap) => {
+    if (used.has(key(c.t))) return false;
+    const w = cost(b, c.t);
+    if (total + w > limit || (cap != null && pick[b].reduce((a, x) => a + wordCount(x.t), 0) + w > cap && pick[b].length)) return false;
+    pick[b].push(c); used.add(key(c.t)); total += w; return true;
+  };
+  /* resultados: uma frase por seção primeiro (variedade), depois as demais */
+  const byPri = arr => [...arr].sort((a, b) => a.pri - b.pri || a.order - b.order);
+  const rRound = (() => { const bySec = new Map(); byPri(pool.R).forEach(c => { const s = Math.floor(c.order / 100); if (!bySec.has(s)) bySec.set(s, []); bySec.get(s).push(c); });
+    const out = []; let added = true; for (let r = 0; added; r++) { added = false; for (const list of bySec.values()) if (list[r]) { out.push(list[r]); added = true; } } return out; })();
+  const order = { I: byPri(pool.I), M: byPri(pool.M), R: rRound, D: byPri(pool.D) };
+  for (const b of ['I', 'M', 'R', 'D']) for (const c of order[b]) tryAdd(b, c, Math.round(limit * quota[b]));
+  for (const b of ['R', 'D', 'I', 'M']) for (const c of order[b]) tryAdd(b, c, null);
+  const parts = ['I', 'M', 'R', 'D'].filter(b => pick[b].length).map(b => {
+    const txt = (b === 'R' || b === 'D' ? [...pick[b]].sort((x, y) => x.order - y.order) : pick[b]).map(c => c.t).join(' ');
+    return labels ? lab[b] + txt : txt;
+  });
+  const text = parts.join(labels ? '\n\n' : ' ');
+  const warn = [];
+  const nomes = { I: 'introdução (abertura da página Episódio ou subtítulo da capa)', M: 'métodos (bloco Corpus do Episódio ou Nota metodológica do expediente)', R: 'resultados (frases com números nas seções)', D: 'discussão (frases de síntese ou interpretação)' };
+  const falta = ['I', 'M', 'R', 'D'].filter(b => !pick[b].length).map(b => nomes[b]);
+  if (falta.length) warn.push(`Não encontrei frases inteiras para: ${falta.join('; ')}. Complete o relatório ou edite o resumo.`);
+  if (P.some(p => isLorem(JSON.stringify(p))) ) warn.push('O relatório ainda tem textos de exemplo (Lorem ipsum); eles foram ignorados.');
+  return { text, warn, words: wordCount(text) };
+}
+const absLimit = () => Math.max(80, Math.min(600, Math.round(+$('#absMax').value || 250)));
+function absCountUpdate() { const n = wordCount($('#absText').value), lim = absLimit(); $('#absCount').textContent = `${n} palavra${n === 1 ? '' : 's'} (limite: ${lim})` + (n > lim ? ' — acima do limite' : ''); }
+function absRun() {
+  const { text, warn } = abstractText(absLimit(), $('#absLabels').checked);
+  $('#absText').value = text; absCountUpdate();
+  const w = $('#absWarn'); w.textContent = warn.join(' '); w.hidden = !warn.length;
+  try { localStorage.setItem('reportlab-absmax', String(absLimit())); } catch { /* */ }
+}
+try { const v = +localStorage.getItem('reportlab-absmax'); if (v) $('#absMax').value = v; } catch { /* */ }
+$('#absGen').addEventListener('click', () => {
+  document.activeElement?.blur?.();
+  absRun();
+  const box = $('#absBox'); box.hidden = false; box.open = true;
+  box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  setStatus('Resumo gerado. Revise e copie.');
+});
+$('#absRegen').addEventListener('click', () => { absRun(); setStatus('Resumo gerado novamente.'); });
+$('#absLabels').addEventListener('change', absRun);
+$('#absMax').addEventListener('change', absRun);
+$('#absText').addEventListener('input', absCountUpdate);
+$('#absCopy').addEventListener('click', async () => {
+  const ta = $('#absText');
+  try { await navigator.clipboard.writeText(ta.value); }
+  catch { ta.select(); try { document.execCommand('copy'); } catch { setStatus('Não foi possível copiar; selecione o texto e copie manualmente.'); return; } }
+  setStatus('Resumo copiado para a área de transferência.');
+  const b = $('#absCopy'), html = b.innerHTML; b.innerHTML = '<i class="ph-duotone ph-check"></i>Copiado'; setTimeout(() => { b.innerHTML = html; }, 1800);
+});
+
 /* sobrepõe cada imagem na resolução original (até 4500 px no lado maior), recortada como na página;
    elementos posicionados sobre as imagens (ex.: legendas sobrepostas) são reaplicados por cima */
 async function hiresLayer(page, pdf, cv) {
